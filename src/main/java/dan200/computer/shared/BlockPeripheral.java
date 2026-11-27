@@ -236,10 +236,7 @@ public class BlockPeripheral extends BlockContainer implements ITextureProvider 
 					int k1 = tileentitymonitor.getDir();
 					world.setData(i, j, k, 10);
 					if (j1 != k1) {
-						tileentitymonitor.contractNeighbours();
-						tileentitymonitor.setDir(j1);
-						tileentitymonitor.contract();
-						tileentitymonitor.expand();
+						tileentitymonitor.reorient(j1);
 						mod_ComputerCraft.notifyBlockChange(world, i, j, k, mod_ComputerCraft.peripheral.id);
 					}
 				}

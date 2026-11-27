@@ -27,6 +27,7 @@ public class TileEntityMonitor extends TileEntity implements IDestroyableEntity,
 	private int m_textScale = 1;
 	private boolean m_changed = false;
 	private int m_dir = 2;
+	private int m_checkTimer = 0;
 
 	@Override
 	public void destroy() {
@@ -63,10 +64,20 @@ public class TileEntityMonitor extends TileEntity implements IDestroyableEntity,
 		this.m_yIndex = nbttagcompound.getInt("yIndex");
 		this.m_width = nbttagcompound.getInt("width");
 		this.m_height = nbttagcompound.getInt("height");
-		this.m_dir = nbttagcompound.getInt("dir");
+		// getInt() returns 0 for a missing tag, which would clobber the default and give an invalid direction
+		if (nbttagcompound.hasKey("dir")) {
+			int dir = nbttagcompound.getInt("dir");
+			this.m_dir = dir >= 2 && dir <= 5 ? dir : 2;
+		}
 	}
 
 	public void q_() {
+		// Heal drifted server-side state (attach/detach can run before the origin monitor is loaded)
+		if (this.m_connections > 0 && !mod_ComputerCraft.isMultiplayerClient() && ++this.m_checkTimer >= 20) {
+			this.m_checkTimer = 0;
+			this.validateSetup();
+		}
+
 		this.m_terminal.update();
 		if (mod_ComputerCraft.isMultiplayerServer() && this.pollChanged()) {
 			ComputerCraftPacket computercraftpacket = this.createMonitorChangedPacket();
@@ -206,6 +217,8 @@ public class TileEntityMonitor extends TileEntity implements IDestroyableEntity,
 				monitor.m_changed = true;
 			}
 		}
+
+		this.validateSetup();
 	}
 
 	@Override
@@ -217,6 +230,40 @@ public class TileEntityMonitor extends TileEntity implements IDestroyableEntity,
 			if (monitor.m_totalConnections == 0) {
 				monitor.destroyTerminal();
 			}
+		}
+
+		this.validateSetup();
+	}
+
+	/**
+	 * m_totalConnections and m_originTerminal are server-only state: they are not saved to NBT and not sent to clients.
+	 * attach()/detach() only update them when origin() can be found at that moment, so they can end up wrong
+	 * (e.g. after a restart, or when a computer attaches before the origin monitor is loaded) while the monitor
+	 * still renders fine. callMethod() then throws "Invalid monitor setup". This recounts the connections across
+	 * the group and rebuilds the terminal link from the origin if anything is out of step.
+	 */
+	private void validateSetup() {
+		TileEntityMonitor origin = this.origin();
+		if (origin == null) {
+			return;
+		}
+
+		int total = 0;
+		for (int i = 0; i < origin.m_height; i++) {
+			for (int j = 0; j < origin.m_width; j++) {
+				TileEntityMonitor tile = origin.getNeighbour(j, i);
+				if (tile != null) {
+					total += tile.m_connections;
+				}
+			}
+		}
+
+		Terminal terminal = origin.getTerminal();
+		boolean bad = origin.m_totalConnections != total
+				|| total > 0 && (terminal == null || this.m_originTerminal != terminal)
+				|| total == 0 && terminal != null;
+		if (bad) {
+			origin.resize(origin.m_width, origin.m_height);
 		}
 	}
 
@@ -298,8 +345,20 @@ public class TileEntityMonitor extends TileEntity implements IDestroyableEntity,
 	}
 
 	public void setDir(int i) {
-		this.m_dir = i;
+		this.m_dir = i >= 2 && i <= 5 ? i : 2;
 		this.m_changed = true;
+	}
+
+	/**
+	 * Turns this monitor to face a new direction and rebuilds its multi-monitor state from scratch.
+	 * setDir() alone leaves m_xIndex/m_yIndex/m_width/m_height from the old orientation, so origin() looks in the
+	 * wrong place, returns null, and the monitor reports "Invalid monitor setup".
+	 */
+	public void reorient(int newDir) {
+		this.contractNeighbours(); // split the old group apart while the old direction/indices are still valid
+		this.setDir(newDir);
+		this.resize(1, 1); // reset to a clean 1x1 monitor facing the new direction
+		this.expand(); // merge with any neighbours that face the same way
 	}
 
 	private int getRight() {
